@@ -22,7 +22,7 @@ const art = (file, style = '') => `<img class="art ${style}" src="/figma/${file}
 const stepNames = ['Начало визита', 'Портрет и интервью', 'Монтаж', 'Ролик готов'];
 const facts = ['Фильм начнётся с твоего <em>настоящего интервью</em>.',
   'За интервью последует скачок на <em>три года вперёд</em>.',
-  'Для будущих сцен ИИ берёт твой портрет и кадры <em>из колледжа</em>.'];
+  'Портрет помогает ИИ сохранить <em>твою внешность</em> в будущих сценах.'];
 
 let config;
 let visit;
@@ -98,7 +98,7 @@ function setVisit(value) {
       goals: visit?.story?.goals,
       photo: visit?.references.find(id => library.some(item => item.id === id && item.kind === 'image')),
       video: visit?.references.find(id => library.some(item => item.id === id && item.kind === 'video')) };
-    if (visit?.story && !visit.references.length) {
+    if (visit?.story && visit.story.setting !== 'goals' && !visit.references.length) {
       draft.photo = library.find(item => item.kind === 'image')?.id;
       if (!draft.photo) draft.video = library.find(item => item.kind === 'video')?.id;
     }
@@ -188,28 +188,34 @@ function eventSelect(kind, label, name, locked = false) {
 
 function storyPage() {
   const locked = visit.jobs[0].state === 'ready';
-  return description('Твоё будущее в колледже', 'Проверь интервью и напиши, к каким целям ты хочешь прийти за три года.') +
+  const goalSetting = visit.story.setting === 'goals';
+  const hasEvent = draft.photo || draft.video;
+  const settingFields = goalSetting ? '' :
+    `<details class="import-tools story-events" ${draft.eventsOpen ?? !hasEvent ? 'open' : ''}><summary>Кадры колледжа</summary>
+      ${eventSelect('image', 'Фото мероприятия', 'photo', locked)}
+      ${eventSelect('video', 'Видео мероприятия', 'video', locked)}
+      ${locked ? '' : button('Открыть библиотеку', 'events', 'ghost')}
+    </details>`;
+  return description('Твоё будущее в колледже', goalSetting ? 'По твоему рассказу ИИ создаст место действия и всё, что будет вокруг тебя.' :
+    'Проверь интервью и напиши, к каким целям ты хочешь прийти за три года.') +
     `<form id="future-film" class="grid">
       ${box('Сейчас', frame(videoPreview('interview', 'Сначала запиши интервью.')) +
         '<p>Твоё интервью откроет фильм.</p>' +
         button('← К съёмке', 'capture', 'ghost'))}
-      ${box('Три года спустя', `<label>Какие цели из интервью показать в фильме?
-        <textarea data-draft="goals" maxlength="${config.goalsLimit}" required ${locked ? 'readonly' : ''}
-          placeholder="Хочу сделать свою игру и собрать команду.">${escape(draft.goals)}</textarea></label>
+      ${box('Три года спустя', `<label>${goalSetting && !locked ? 'Уточни цели, если хочешь' : 'Какие цели из интервью показать в фильме?'}
+        <textarea data-draft="goals" maxlength="${config.goalsLimit}" ${goalSetting ? '' : 'required'} ${locked ? 'readonly' : ''}
+          placeholder="${goalSetting ? 'Если оставить поле пустым, киоск распознает речь из интервью.' : 'Хочу сделать свою игру и собрать команду.'}">${escape(draft.goals)}</textarea></label>
         <p>В первой сцене будущего ты добиваешься этих целей. Во второй показываем, к чему ещё тебя это привело.</p>
-        <details class="import-tools story-events" ${draft.eventsOpen ?? (!draft.photo && !draft.video) ? 'open' : ''}><summary>Кадры колледжа</summary>
-          ${eventSelect('image', 'Фото мероприятия', 'photo', locked)}
-          ${eventSelect('video', 'Видео мероприятия', 'video', locked)}
-          ${locked ? '' : button('Открыть библиотеку', 'events', 'ghost')}
-        </details>`)}
+        ${settingFields}`)}
       <section class="panel wide">
         ${config.ai ? '' : '<p class="error">Генерация станет доступна после настройки ключа FAL_KEY.</p>'}
-        ${draft.photo || draft.video ? '' : '<p class="hint">Для фильма нужно выбрать хотя бы одно фото или видео колледжа.</p>'}
+        ${goalSetting || hasEvent ? '' : '<p class="hint">Для фильма нужно выбрать хотя бы одно фото или видео колледжа.</p>'}
         <label class="check"><input type="checkbox" data-draft="approved" required ${draft.approved ? 'checked' : ''}>
-          <span>Я согласен отправить портрет, текст целей и выбранные кадры колледжа в fal.ai. Запись интервью остаётся в киностудии.</span></label>
+          <span>${goalSetting ? `Я согласен отправить портрет и цели в fal.ai.${locked ? '' : ' Если поле целей пустое, я согласен отправить звук интервью для распознавания.'}` :
+            'Я согласен отправить портрет, текст целей и выбранные кадры колледжа в fal.ai. Запись интервью остаётся в киностудии.'}</span></label>
         <p class="hint">Две сцены будущего генерируются со звуком. Запуск платный.</p>
         <button class="primary" type="submit"
-          ${config.ai && visit.interview && (draft.photo || draft.video) ? '' : 'disabled'}>Создать мой фильм</button>
+          ${config.ai && visit.interview && (goalSetting || hasEvent) ? '' : 'disabled'}>Создать мой фильм</button>
       </section>
     </form>`;
 }
@@ -404,6 +410,9 @@ function validateSize(file) {
 async function saveAsset(asset, file, start = 0) {
   validateSize(file);
   const next = await api(`${base()}/${asset}?start=${encodeURIComponent(start)}`, 'PUT', file, fileType(file));
+  if (next.story?.setting === 'goals' && next.jobs[0].state !== 'ready' && next.interview?.version !== visit.interview?.version) {
+    draft.goals = next.story.goals;
+  }
   draft.approved = false;
   stopCamera();
   setVisit(next);
@@ -485,13 +494,21 @@ function startRecording() {
   paint();
 }
 
-async function launch(goal) {
+async function launch(goal, control) {
   remember();
   if (!config.ai) throw new Error('Настройте FAL_KEY и перезапустите сервер.');
-  const response = await api(base() + '/start', 'POST', { goal, goals: draft.goals, first: draft.first, second: draft.second,
-    approved: draft.approved, references: [draft.photo, draft.video].filter(Boolean) });
-  stopCamera();
-  setVisit(response);
+  const recognize = visit.story?.setting === 'goals' && visit.jobs[0].state !== 'ready' && !draft.goals?.trim();
+  const label = control?.textContent;
+  if (recognize && control) control.textContent = 'Распознаём интервью…';
+  try {
+    const response = await api(base() + '/start', 'POST', { goal, goals: draft.goals, first: draft.first, second: draft.second,
+      approved: draft.approved, approvedAudio: recognize && draft.approved, references: [draft.photo, draft.video].filter(Boolean) });
+    if (response.story) draft.goals = response.story.goals;
+    stopCamera();
+    setVisit(response);
+  } finally {
+    if (recognize && control) control.textContent = label;
+  }
 }
 
 function refreshLibraryList() {
@@ -554,7 +571,7 @@ document.addEventListener('submit', event => {
   event.preventDefault();
   const fields = new FormData(form);
   const forms = {
-    'future-film': () => launch('film'),
+    'future-film': () => launch('film', event.submitter),
     'new-visit': async () => setVisit(await api('/api/visits', 'POST', { consent: fields.has('consent') })),
     'restore-visit': async () => {
       const target = await api('/api/visits/' + encodeURIComponent(fields.get('id').trim().toLowerCase()));
@@ -569,7 +586,7 @@ document.addEventListener('submit', event => {
       library.unshift(item);
       form.reset();
       refreshLibraryList();
-      if (visit?.phase === 'draft' && !(visit.story && visit.jobs[0].state === 'ready')) {
+      if (visit?.phase === 'draft' && visit.story?.setting !== 'goals' && !(visit.story && visit.jobs[0].state === 'ready')) {
         remember();
         draft[item.kind === 'image' ? 'photo' : 'video'] = item.id;
         draft.approved = false;

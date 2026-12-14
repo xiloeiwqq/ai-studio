@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -106,6 +106,18 @@ export async function saveEventStill(dir, source) {
   await encode(dir, name, [...inputFile(source, 'video/mp4'), '-map', '0:v:0',
     '-vf', portrait, '-frames:v', '1', '-q:v', '3', '-threads', '1']);
   return join(dir, name);
+}
+
+export async function interviewAudio(dir, seconds) {
+  const name = `${randomUUID()}-interview.mp3`;
+  const path = join(dir, name);
+  try {
+    await run(dir, [...inputFile('interview.mp4', 'video/mp4'), '-map', '0:a:0', '-vn', '-t', String(seconds),
+      '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', name]);
+    return 'data:audio/mpeg;base64,' + await readFile(path, 'base64');
+  } finally {
+    await rm(path, { force: true });
+  }
 }
 
 export async function saveReferenceVideo(dir, source, type, name) {

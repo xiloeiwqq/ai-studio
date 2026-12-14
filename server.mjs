@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { extensionFor, mediaKind, saveImage, saveInterview, saveReferenceVideo, stopMedia } from './media.mjs';
-import { render, resetFailed, saveJson, visitFile } from './jobs.mjs';
-import { futurePrompts, goalsLimit, interviewSeconds } from './story.mjs';
+import { render, resetFailed, saveJson, transcribeInterview, visitFile } from './jobs.mjs';
+import { eventFuturePrompts, futurePrompts, goalsLimit, interviewSeconds } from './story.mjs';
 import * as provider from './video-provider.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -67,7 +67,7 @@ function canRevise(visit) {
 }
 
 function summary(visit) {
-  const { shareToken, jobs, ...rest } = visit;
+  const { shareToken, jobs, transcription, ...rest } = visit;
   return {
     ...rest,
     legacy: provider.modelFor(visit) !== provider.currentModel,
@@ -187,7 +187,7 @@ app.post('/api/visits', async (req, res) => {
   requireValue(req.body?.consent === true, 'Подтвердите согласие на обработку материалов.');
   const visit = { id: randomUUID(), phase: 'draft', createdAt: new Date().toISOString(), consent: true,
     prompts: ['', ''], references: [], jobs: [{ state: 'pending' }, { state: 'pending' }],
-    generator: provider.currentModel, story: {},
+    generator: provider.currentModel, story: { setting: 'goals' },
     shareToken: randomBytes(24).toString('hex') };
   const dir = dirFor(visit.id);
   await mkdir(dir, { mode: 0o700 });
@@ -204,6 +204,7 @@ app.put(['/api/visits/:id/portrait', '/api/visits/:id/interview'], async (req, r
     const visit = await getVisit(id);
     const dir = dirFor(id);
     requireValue(visit.phase === 'draft', 'Нельзя заменить материал во время обработки.', 409);
+    const interviewVersion = visit.interview?.version;
     if (asset === 'portrait') {
       requireValue(visit.jobs[0].state === 'pending', 'После генерации для другого портрета начните новый визит.', 409);
       await importMedia(req, dir, type, name => saveImage(dir, name, type, 'portrait.jpg'));
@@ -216,6 +217,10 @@ app.put(['/api/visits/:id/portrait', '/api/visits/:id/interview'], async (req, r
       visit.interview = await importMedia(req, dir, type, name =>
         saveInterview(dir, name, type, start, visit.story ? interviewSeconds : 30));
       visit.interview.version = randomUUID();
+    }
+    if (visit.story?.setting === 'goals' && visit.jobs[0].state !== 'ready' && interviewVersion !== visit.interview?.version) {
+      delete visit.transcription;
+      delete visit.story.goals;
     }
     await visitFile(dir, visit);
     return visit;
@@ -246,30 +251,45 @@ app.post('/api/visits/:id/start', async (req, res) => {
   const id = req.params.id;
   const [visit, events] = await exclusive(id, async () => {
     const visit = await getVisit(id);
+    const dir = dirFor(id);
     const body = req.body ?? {};
     requireValue(visit.phase === 'draft', 'Визит уже запущен. Для сбоя используйте восстановление.', 409);
     requireValue(provider.available, 'Добавьте FAL_KEY в .env и перезапустите сервер.', 503);
     requireValue(visit.portrait && body.approved === true, 'Проверьте портрет и подтвердите отправку материалов.');
     requireValue(['first', 'film'].includes(body.goal), 'Выберите режим генерации.');
     if (visit.story) requireValue(body.goal === 'film', 'В этом визите создаётся полный ролик с интервью.');
-    const goals = text(body.goals, goalsLimit);
+    const goalSetting = visit.story?.setting === 'goals';
+    let goals = text(body.goals, goalsLimit);
+    if (goalSetting && !goals) {
+      if (visit.jobs[0].state === 'ready') {
+        goals = visit.story.goals;
+      } else {
+        requireValue(visit.interview, 'Сначала запишите интервью.');
+        requireValue(body.approvedAudio === true, 'Подтвердите отправку звука интервью для распознавания.');
+        goals = text(await transcribeInterview(dir, visit), goalsLimit);
+        requireValue(goals, 'В записи не удалось распознать речь. Запишите интервью заново или введите цели вручную.', 422);
+      }
+    }
     if (visit.story) requireValue(goals, 'Коротко напишите, каких целей хотите достичь в колледже.');
     if (visit.story && visit.jobs[0].state === 'ready') {
       requireValue(goals === visit.story.goals, 'Чтобы изменить цели после генерации, начните новый визит.');
     }
-    const prompts = visit.story ? futurePrompts(goals) : [text(body.first, 1200), text(body.second, 1200)];
+    const storyPrompts = goalSetting ? futurePrompts : eventFuturePrompts;
+    const prompts = visit.story ? storyPrompts(goals) : [text(body.first, 1200), text(body.second, 1200)];
     const first = visit.jobs[0].state === 'ready' ? visit.prompts[0] : prompts[0];
     const second = prompts[1];
     requireValue(first, 'Добавьте описание первой сцены.');
     let events = [];
     if (body.goal === 'film') {
       requireValue(visit.interview && second, 'Для полного фильма добавьте интервью и описание второй сцены.');
-      requireValue(Array.isArray(body.references) && body.references.length >= 1 && body.references.length <= 2,
-        'Выберите фото или видео мероприятия для второй сцены.');
-      events = await eventReferences(body.references);
-      if (visit.story && visit.jobs[0].state === 'ready') {
-        requireValue(events.length === visit.references.length && events.every(event => visit.references.includes(event.id)),
-          'Чтобы изменить материалы после генерации, начните новый визит.');
+      if (!goalSetting) {
+        requireValue(Array.isArray(body.references) && body.references.length >= 1 && body.references.length <= 2,
+          'Выберите фото или видео мероприятия для второй сцены.');
+        events = await eventReferences(body.references);
+        if (visit.story && visit.jobs[0].state === 'ready') {
+          requireValue(events.length === visit.references.length && events.every(event => visit.references.includes(event.id)),
+            'Чтобы изменить материалы после генерации, начните новый визит.');
+        }
       }
     } else {
       requireValue(visit.jobs[0].state !== 'ready', 'Первая сцена уже готова.', 409);
@@ -281,7 +301,7 @@ app.post('/api/visits/:id/start', async (req, res) => {
     visit.goal = body.goal;
     visit.phase = 'processing';
     delete visit.error;
-    await visitFile(dirFor(id), visit);
+    await visitFile(dir, visit);
     return [visit, events];
   });
   res.status(202).json(summary(visit));

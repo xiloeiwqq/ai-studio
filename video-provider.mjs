@@ -9,6 +9,7 @@ import { publishFile } from './storage.mjs';
 const key = process.env.FAL_KEY?.trim();
 const queue = 'https://queue.fal.run';
 export const currentModel = 'alibaba/wan-3.0/reference-to-video';
+export const transcriptionModel = 'fal-ai/wizper';
 const legacyModel = 'fal-ai/vidu/q2/reference-to-video/pro';
 export const sceneSeconds = 5;
 export const available = Boolean(key);
@@ -45,6 +46,7 @@ function apiError(status, body, step, errorType) {
   if (status === 404) {
     message = {
       submit: 'fal.ai не нашёл модель. Проверьте доступность Wan 3.0.',
+      transcribe: 'fal.ai не нашёл модель Wizper. Цели можно ввести вручную.',
       status: 'fal.ai не нашёл задание. Сверьте ID и аккаунт, в котором оно было создано.',
       result: 'fal.ai больше не выдаёт результат завершённого задания. Проверьте историю запросов перед повтором сцены.',
     }[step] ?? message;
@@ -53,6 +55,9 @@ function apiError(status, body, step, errorType) {
     message = type === 'content_policy_violation'
       ? 'fal.ai отклонил сцену при проверке контента. Проверьте описание и референсы.'
       : 'fal.ai отклонил параметры сцены. Проверьте описание и форматы референсов.';
+  }
+  if ([400, 422].includes(status) && step === 'transcribe') {
+    message = 'fal.ai отклонил звук интервью. Запишите интервью заново или введите цели вручную.';
   }
   if (status === 499) message = 'fal.ai отменил задание.';
   if (status >= 500) message = `fal.ai временно недоступен (HTTP ${status}).`;
@@ -150,7 +155,7 @@ export async function makeInput(model, person, prompt, references) {
 
 export async function submit(model, input) {
   assertModel(model);
-  const data = await request(`${queue}/${model}`, 'submit', input);
+  const data = await request(`${queue}/${model}`, model === transcriptionModel ? 'transcribe' : 'submit', input);
   if (!validRequestId(data?.request_id)) throw unknownSubmission();
   return { id: data.request_id.toLowerCase() };
 }
@@ -158,7 +163,7 @@ export async function submit(model, input) {
 const validRequestId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 
 function assertModel(model) {
-  if (![currentModel, legacyModel].includes(model)) throw new ProviderError('Модель визита не поддерживается.', 400);
+  if (![currentModel, legacyModel, transcriptionModel].includes(model)) throw new ProviderError('Модель визита не поддерживается.', 400);
 }
 
 function resultAddress(model, id) {
@@ -188,6 +193,11 @@ export async function result(model, id) {
     throw new ProviderError('fal.ai не вернул доступную ссылку на видео. Сверьте результат в истории заданий.', 422);
   }
   return url;
+}
+
+export async function transcriptionResult(id) {
+  const data = await request(resultAddress(transcriptionModel, id), 'result');
+  return typeof data?.text === 'string' ? data.text.trim() : '';
 }
 
 export function failedCompletion(state) {

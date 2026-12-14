@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { access, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { saveEventStill, sceneClip, combine, SceneMediaError } from './media.mjs';
+import { interviewAudio, saveEventStill, sceneClip, combine, SceneMediaError } from './media.mjs';
 import { publishFile } from './storage.mjs';
+import { interviewSeconds } from './story.mjs';
 import * as provider from './video-provider.mjs';
 
 export async function saveJson(path, data) {
@@ -19,6 +20,46 @@ export async function saveJson(path, data) {
 export const visitFile = (dir, visit) => saveJson(join(dir, 'visit.json'), visit);
 const exists = path => access(path).then(() => true, () => false);
 
+export async function transcribeInterview(dir, visit) {
+  const interviewVersion = visit.interview.version;
+  const uncertain = () => new provider.ProviderError('fal.ai не подтвердил отправку звука. Чтобы продолжить, введи цели вручную.', 502);
+  if (!visit.transcription || visit.transcription.interviewVersion !== interviewVersion) {
+    const audio = await interviewAudio(dir, interviewSeconds);
+    visit.transcription = { interviewVersion };
+    await visitFile(dir, visit);
+    try {
+      const { id } = await provider.submit(provider.transcriptionModel, { audio_url: audio, task: 'transcribe', language: null });
+      visit.transcription.id = id;
+    } catch (error) {
+      if (!provider.submissionRejected(error)) throw uncertain();
+      delete visit.transcription;
+      await visitFile(dir, visit);
+      throw error;
+    }
+    await visitFile(dir, visit);
+  }
+
+  const id = visit.transcription.id;
+  if (!id) throw uncertain();
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const state = await provider.status(provider.transcriptionModel, id);
+    if (state.status === 'COMPLETED') {
+      if (state.error || state.error_type) {
+        delete visit.transcription;
+        await visitFile(dir, visit);
+        throw new provider.ProviderError('fal.ai не смог распознать интервью. Повтори попытку или введи цели вручную.', 502);
+      }
+      return provider.transcriptionResult(id);
+    }
+    if (!['IN_QUEUE', 'IN_PROGRESS'].includes(state.status)) {
+      throw new provider.ProviderError('Не удалось получить статус распознавания интервью в fal.ai.', 502);
+    }
+    await delay(1500);
+  }
+  throw new provider.ProviderError('fal.ai ещё распознаёт интервью. Нажми «Создать мой фильм» ещё раз, чтобы продолжить.', 504);
+}
+
 async function generate(dir, visit, index, references, model) {
   const job = visit.jobs[index];
   if (job.state === 'ready') return;
@@ -27,8 +68,9 @@ async function generate(dir, visit, index, references, model) {
   }
   if (!job.remote) {
     if (!provider.available) throw new Error('Настройте FAL_KEY и перезапустите киоск.');
-    let sceneReferences = index ? references : [];
-    if (visit.story && index === 0) {
+    const useEvent = visit.story?.setting !== 'goals';
+    let sceneReferences = useEvent && index ? references : [];
+    if (useEvent && visit.story && index === 0) {
       const photo = references.find(reference => reference.kind === 'image');
       sceneReferences = [photo ?? { kind: 'image', path: await saveEventStill(dir, references[0].path) }];
     }
