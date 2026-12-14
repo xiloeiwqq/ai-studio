@@ -1,0 +1,18 @@
+{
+  "name": "singularity-film-studio",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "check:fal": "node --env-file-if-exists=.env scripts/check-fal.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fal-ai/client": "^1.9.4",
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
+    "express": "^5.2.1",
+    "qrcode": "^1.5.4"
+  }
+}

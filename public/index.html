@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#7b6cff">
+  <title>Сингулярити · Киностудия</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/studio.js"></script>
+</head>
+<body>
+  <main>
+    <div id="alert" role="status" hidden></div>
+    <div id="stage" aria-label="Экраны киностудии"></div>
+  </main>
+  <dialog id="events">
+    <header><h2>Библиотека событий</h2><button class="ghost" data-action="close">Закрыть</button></header>
+    <p>Добавьте фото и видео колледжа для сцен о будущем абитуриента.</p>
+    <form id="import-event">
+      <label>Название материала<input name="title" maxlength="90" placeholder="Например, Сингулярити · открытие"></label>
+      <label>Файл<input name="file" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" required></label>
+      <p class="hint">Фото до 8 МБ, видео до 80 МБ. Для генерации берём первые 6 секунд видео.</p>
+      <button class="primary" type="submit">Добавить в библиотеку</button>
+    </form>
+    <ul class="library" id="event-list"></ul>
+  </dialog>
+  <dialog id="restore">
+    <header><h2>Найти визит</h2><button class="ghost" data-action="close">Закрыть</button></header>
+    <form id="restore-visit">
+      <label>ID визита<input name="id" placeholder="Вставьте ID" autocomplete="off" required></label>
+      <button class="primary" type="submit">Открыть визит</button>
+    </form>
+  </dialog>
+  <footer>
+    <div class="tools">
+      <button class="ghost" data-action="events">Библиотека событий</button>
+      <button class="ghost" data-action="restore">Найти визит</button>
+    </div>
+    <div id="visit-meta"></div>
+  </footer>
+</body>
+</html>
